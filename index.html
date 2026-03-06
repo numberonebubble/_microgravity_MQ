@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ISS Movement Physics Analyzer</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic/holistic.js" crossorigin="anonymous"></script>
+
+    <style>
+        body { font-family: system-ui, sans-serif; background: #121212; color: white; display: flex; flex-direction: column; align-items: center; margin: 0; padding: 20px; }
+        .controls-panel { background: #1e1e1e; padding: 20px; border-radius: 8px; margin-bottom: 20px; display: flex; gap: 15px; align-items: center; width: 100%; max-width: 800px; box-sizing: border-box; }
+        .container { position: relative; box-shadow: 0 4px 6px rgba(0,0,0,0.3); border-radius: 8px; overflow: hidden; background: #000; width: 100%; max-width: 800px; }
+        
+        /* Video is visible now so you can use built-in HTML5 playback controls */
+        .input_video { display: block; width: 100%; border-bottom: 2px solid #333; }
+        
+        /* Canvas sits directly below the video */
+        .output_canvas { display: block; width: 100%; height: auto; }
+        
+        .dashboard { display: flex; gap: 20px; margin-top: 20px; background: #1e1e1e; padding: 15px 30px; border-radius: 8px; width: 100%; max-width: 800px; box-sizing: border-box; justify-content: center; }
+        .metric { font-size: 1.2rem; font-weight: bold; }
+        .value { color: #00ff88; }
+        input[type="file"] { background: #333; padding: 10px; border-radius: 5px; color: white; cursor: pointer; }
+    </style>
+</head>
+<body>
+
+    <h1>ISS Movement Physics Analyzer</h1>
+    
+    <div class="controls-panel">
+        <label for="video-upload">Upload ISS Footage:</label>
+        <input type="file" id="video-upload" accept="video/mp4,video/x-m4v,video/*">
+        <span id="loading-status" style="color: #ffaa00;">Waiting for video...</span>
+    </div>
+
+    <div class="container">
+        <video class="input_video" controls crossorigin="anonymous"></video>
+        <canvas class="output_canvas"></canvas>
+    </div>
+
+    <div class="dashboard">
+        <div class="metric">Right Elbow: <span class="value" id="elbow-angle">0°</span></div>
+        <div class="metric">Right Knee: <span class="value" id="knee-angle">0°</span></div>
+    </div>
+
+    <script>
+        const videoElement = document.getElementsByClassName('input_video')[0];
+        const canvasElement = document.getElementsByClassName('output_canvas')[0];
+        const canvasCtx = canvasElement.getContext('2d');
+        const statusText = document.getElementById('loading-status');
+
+        function calculateAngle(a, b, c) {
+            const radians = Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(a.y - b.y, a.x - b.x);
+            let angle = Math.abs(radians * 180.0 / Math.PI);
+            if (angle > 180.0) angle = 360 - angle;
+            return Math.round(angle);
+        }
+
+        function onResults(results) {
+            // Dynamically resize canvas to match the uploaded video's aspect ratio
+            if (canvasElement.width !== videoElement.videoWidth && videoElement.videoWidth > 0) {
+                canvasElement.width = videoElement.videoWidth;
+                canvasElement.height = videoElement.videoHeight;
+            }
+
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            canvasCtx.fillStyle = 'black';
+            canvasCtx.fillRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            // Draw the raw video frame
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+            if (results.poseLandmarks) {
+                drawConnectors(canvasCtx, results.poseLandmarks, POSE_CONNECTIONS, {color: '#00FF00', lineWidth: 4});
+                drawLandmarks(canvasCtx, results.poseLandmarks, {color: '#FF0000', lineWidth: 2, radius: 3});
+
+                const landmarks = results.poseLandmarks;
+                
+                const rightShoulder = landmarks[12];
+                const rightElbow = landmarks[14];
+                const rightWrist = landmarks[16];
+                
+                const rightHip = landmarks[24];
+                const rightKnee = landmarks[26];
+                const rightAnkle = landmarks[28];
+
+                // Calculate only if joints are sufficiently visible
+                if (rightShoulder.visibility > 0.5 && rightElbow.visibility > 0.5 && rightWrist.visibility > 0.5) {
+                    document.getElementById('elbow-angle').innerText = `${calculateAngle(rightShoulder, rightElbow, rightWrist)}°`;
+                }
+                
+                if (rightHip.visibility > 0.5 && rightKnee.visibility > 0.5 && rightAnkle.visibility > 0.5) {
+                    document.getElementById('knee-angle').innerText = `${calculateAngle(rightHip, rightKnee, rightAnkle)}°`;
+                }
+            }
+            canvasCtx.restore();
+        }
+
+        // Initialize Holistic Model
+        const holistic = new Holistic({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/holistic/${file}`;
+        }});
+
+        holistic.setOptions({
+            modelComplexity: 2, // Maximum accuracy for pre-recorded analysis
+            smoothLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        holistic.onResults(onResults);
+
+        // --- FILE UPLOAD & PLAYBACK LOGIC ---
+        const videoUpload = document.getElementById('video-upload');
+        let isProcessing = false;
+
+        videoUpload.addEventListener('change', (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            statusText.innerText = "Video loaded. Press play.";
+            statusText.style.color = "#00ff88";
+
+            // Create a local URL for the uploaded file
+            const url = URL.createObjectURL(file);
+            videoElement.src = url;
+            videoElement.load();
+        });
+
+        // Loop to continuously send frames to the AI while the video plays
+        async function processVideo() {
+            if (!videoElement.paused && !videoElement.ended) {
+                isProcessing = true;
+                await holistic.send({image: videoElement});
+                // Sync the loop with the browser's refresh rate
+                requestAnimationFrame(processVideo); 
+            } else {
+                isProcessing = false;
+            }
+        }
+
+        // --- HTML5 VIDEO EVENT LISTENERS ---
+        videoElement.addEventListener('play', () => {
+            statusText.innerText = "Analyzing...";
+            if (!isProcessing) processVideo();
+        });
+
+        videoElement.addEventListener('pause', () => {
+            statusText.innerText = "Paused";
+            // Send one last frame so the canvas updates properly when paused
+            holistic.send({image: videoElement});
+        });
+        
+        videoElement.addEventListener('seeked', () => {
+             // Analyzes the exact frame when you scrub/drag the timeline
+             holistic.send({image: videoElement});
+        });
+
+    </script>
+</body>
+</html>
